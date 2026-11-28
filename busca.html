@@ -38,7 +38,7 @@
       </div>
       <div style="margin-top:18px">
         <div class="sh"><h2>Mais procurados</h2></div>
-        <div class="chips" id="populares"></div>
+        <div class="chips" id="populares" aria-busy="true"><span class="chip esqueleto" style="width:84px" aria-hidden="true"></span><span class="chip esqueleto" style="width:64px" aria-hidden="true"></span><span class="chip esqueleto" style="width:96px" aria-hidden="true"></span><span class="chip esqueleto" style="width:72px" aria-hidden="true"></span><span class="chip esqueleto" style="width:88px" aria-hidden="true"></span><span class="chip esqueleto" style="width:70px" aria-hidden="true"></span></div>
       </div>
       <div class="grid2" id="anuncio-busca" style="margin-top:18px"></div>
     </section>
@@ -59,8 +59,10 @@
             <select id="mercado"><option value="">Todos os mercados</option></select>
           </label>
         </div>
-        <div class="chips" id="marcas-chips" aria-label="Filtrar por marca"></div>
+        <div class="chips chips-rolagem" id="marcas-chips" aria-label="Filtrar por marca"></div>
+        <div class="chips chips-rolagem" id="tamanhos-chips" aria-label="Filtrar por tamanho"></div>
       </div>
+      <p class="aviso-tam" id="aviso-aproximado" role="status" hidden></p>
       <div class="grid2" id="resultados-lista" aria-live="polite"></div>
     </section>
 

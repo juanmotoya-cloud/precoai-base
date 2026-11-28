@@ -12,6 +12,17 @@
 - Busca por marca, filtros (marca, mercado, ordem), modo "Todas as ofertas", coleta por marca, tela de Cesta/Favoritos, manifest do app.
 - Depois da primeira coleta completa: `cd coletor-sefaz && npm run auditar` e acrescente em `js/marcas.js` as marcas que aparecerem na lista "faltam no dicionário".
 
+## Coletor SEFAZ — correções da v3.3
+- **Bug real:** o filtro global "pet" descartava óleo de soja em garrafa PET (ex.: "OLEO DE SOJA PET 900ML"). Removido.
+- **Acentos:** a página é decodificada como UTF-8 se for válida e como ISO-8859-1 se não for (antes fixo em latin1).
+- **Tentativas:** 3 tentativas com espera crescente e respeito ao `Retry-After`; erro 404/403 não é repetido.
+- **Diagnóstico:** página sem cartões é classificada (bloqueio/captcha, manutenção, resposta curta, ou simplesmente sem resultados) e as primeiras são salvas em `dados/html/diagnostico-*.html`.
+- **Prazo:** `--tempo-maximo-min=135` no workflow: para antes do corte de 150 min do GitHub e marca a coleta como incompleta.
+- **Retomar:** `npm run coletar:retomar` reaproveita produtos coletados há menos de 12 h sem falhas.
+- **Confiabilidade:** mais de 40% de consultas com falha ou bloqueadas encerra com erro (o workflow não sincroniza).
+- **Preço:** "1.234" (milhar sem vírgula) agora vira 1234; termos duplicados são ignorados; pausas com variação de ±20%.
+- `npm test` inclui `testar-rede.js` (17 verificações).
+
 ## Antes de publicar (nesta ordem)
 1. `cd coletor-sefaz && npm ci && npm test`
 2. `npm run coletar:teste-real` e confira o JSON gerado.

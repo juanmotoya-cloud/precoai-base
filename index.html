@@ -128,8 +128,8 @@
       </div>
 
       <!-- Produtos carregados pelo Firebase -->
-      <div class="grid2" id="cesta-produtos">
-        <p class="estado">Carregando menores preços...</p>
+      <div class="grid2" id="cesta-produtos" aria-busy="true">
+        <div class="card esqueleto" aria-hidden="true"></div><div class="card esqueleto" aria-hidden="true"></div><div class="card esqueleto" aria-hidden="true"></div><div class="card esqueleto" aria-hidden="true"></div>
       </div>
 
     </section>
@@ -144,7 +144,7 @@
         </div>
         <button class="btn-circle" aria-label="Ver mais buscados">&gt;</button>
       </div>
-      <div id="mais-buscados"></div>
+      <div id="mais-buscados" aria-busy="true"><div class="row esqueleto" aria-hidden="true"></div><div class="row esqueleto" aria-hidden="true"></div><div class="row esqueleto" aria-hidden="true"></div></div>
     </section>
 
     <!-- NAVEGAÇÃO INFERIOR -->

@@ -21,6 +21,7 @@ Site estático (HTML/CSS/JS) que lê o Firestore + coletor Node.js que busca pre
 - **Coleta por marca:** com `--marcas` o coletor também pesquisa "arroz tio joao", "leite italac" etc. (lista `marcasBusca` de cada produto no catálogo, 3 páginas por marca). O workflow já usa `--marcas`.
 - **Auditoria:** `npm run auditar` (em `coletor-sefaz`) mostra, por produto, quantas notas passam no filtro, quantas têm marca/tamanho e **quais marcas ainda faltam no dicionário**. Rode depois de cada coleta.
 - **Busca (busca.html):** prefixo de palavra, plural, sinônimos, erro de digitação, relevância; filtros por **marca** e **mercado**; ordem (relevância, menor preço, mais perto, mais recente); modo **Produtos** (menor preço de cada) ou **Todas as ofertas** (uma linha por mercado/marca).
+- **Pesquisa mais inteligente (v3.2):** entende medidas ("arroz 5kg", "leite 1l", "ovos 30 unidades"), ignora "de/da/com" ("peito de frango"), tolera erro e troca de letras ("fejao", "feijoa"), avisa quando o resultado é aproximado, filtra por **tamanho**, pagina de 24 em 24 ("Ver mais"), e as sugestões do campo destacam o que foi digitado, toleram erro e priorizam as marcas/mercados mais comuns. Se a busca cita um alimento, só aparecem produtos desse alimento (um mercado chamado "Cheiro de Café" não vira café).
 - **Produto:** chips de marca com o menor preço de cada uma.
 - **Cesta e Favoritos (cesta.html):** lista salva no aparelho e os 3 mercados onde sai mais barato levar tudo.
 - **Instalável no celular:** `manifest.webmanifest` + ícones.

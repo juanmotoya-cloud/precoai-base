@@ -37,7 +37,7 @@ jobs:
       - name: Coletar preços na SEFAZ-AM
         run: |
           rm -rf dados/coletas
-          node index.js --max-paginas=10 --pausa-ms=2000 --marcas
+          node index.js --max-paginas=10 --pausa-ms=2000 --marcas --tempo-maximo-min=135
       - name: Simular a sincronização (não grava nada)
         run: node sincronizar-firestore.js
       - name: Enviar para o Firestore

@@ -214,6 +214,7 @@ export function montarPlano(coletas, catalogo, limitePrecos = 0, maxDias = 7) {
       categoriaId: coleta.categoriaId || null,
       unidadeReferencia: coleta.unidadeReferencia || null,
       unidadeComparacao: unidade,
+      ...(meta.volumeComoMassa ? { volumeComoMassa: true } : {}),
       cesta: meta.cesta === true,
       popular: meta.popular === true,
       ordem: meta.ordem ?? 99,

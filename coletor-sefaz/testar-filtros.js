@@ -34,7 +34,7 @@ const extras = [
   ["acucar", "ACUCAR CRISTAL 5KG", true], ["acucar", "BISCOITO SEM ACUCAR", false],
   ["sal", "SAL REFINADO 1KG", true], ["sal", "SALGADINHO 100G", false], ["sal", "MANTEIGA COM SAL 200G", false],
   ["frango", "FRANGO INTEIRO RESFRIADO KG", true], ["frango", "CALDO DE FRANGO KNORR", false],
-  ["queijo", "QUEIJO MUSSARELA FATIADO 150G", true], ["queijo", "PAO DE QUEIJO 400G", false]
+  ["laranja", "FRISCO 3 LARANJA 18G", false], ["laranja", "REFR MARATA 25G LARANJA", false], ["queijo", "QUEIJO MUSSARELA FATIADO 150G", true], ["queijo", "PAO DE QUEIJO 400G", false]
 ];
 let falhas = 0;
 for (const [id, nome, esperado] of extras) {

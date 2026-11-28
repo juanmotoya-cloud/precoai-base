@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { corrigirCoordenadas } from "./enriquecer.js";
+import { decodificarHtml, detectarProblemaPagina, lerRetryAfter, comJitter, converterPreco } from "./rede.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,8 +21,12 @@ const CONFIG = {
   maxTermos: Number(process.env.MAX_TERMOS || 0),
   comMarcas: process.env.COM_MARCAS === "1",            // também pesquisa "<produto> <marca>" (catálogo: marcasBusca)
   maxPaginasMarca: Number(process.env.MAX_PAGINAS_MARCA || 3),
-  salvarHtml: process.env.SALVAR_HTML === "1"
+  salvarHtml: process.env.SALVAR_HTML === "1",
+  tempoMaximoMin: Number(process.env.TEMPO_MAXIMO_MIN || 0),   // 0 = sem limite; no GitHub use um pouco menos que o timeout do job
+  retomar: process.env.RETOMAR === "1"
 };
+const MAX_HTML_DIAGNOSTICO = 5;
+let htmlDiagnosticoSalvos = 0;
 
 function argumentosCli() {
   const args = Object.fromEntries(
@@ -56,19 +61,10 @@ function contemExpressao(texto, expressao) {
   return new RegExp(`(?:^| )${escaparRegex(alvo)}s?(?:$| )`).test(base);
 }
 
-function converterPreco(texto = "") {
-  const limpo = String(texto).replace(/[^\d,.-]/g, "");
-  if (!limpo) return null;
-  const normalizado = limpo.includes(",")
-    ? limpo.replace(/\./g, "").replace(",", ".")
-    : limpo;
-  const valor = Number(normalizado);
-  return Number.isFinite(valor) ? valor : null;
-}
-
 // Palavras que nunca indicam o alimento procurado (sabores, higiene, limpeza, ração).
-const EXCLUSOES_GLOBAIS = ["sabor", "sab", "aroma", "aromatizante", "essencia", "racao", "pet", "cachorro", "cachorros", "gato", "gatos",
-  "shampoo", "condicionador", "sabonete", "detergente", "desinfetante", "amaciante", "hidratante", "perfume", "colonia"];
+const EXCLUSOES_GLOBAIS = ["sabor", "sab", "aroma", "aromatizante", "essencia", "racao", "cachorro", "cachorros", "gato", "gatos",
+  "shampoo", "condicionador", "sabonete", "detergente", "desinfetante", "amaciante", "hidratante", "perfume", "colonia",
+  "refr", "refresco", "frisco", "tang", "fresh"];
 
 function correspondeAoProduto(nome, produto) {
   const descricao = normalizar(nome);
@@ -199,24 +195,28 @@ async function requisitar(url, opcoes = {}, cookies = "") {
     ...(opcoes.headers || {})
   };
   // Até 3 tentativas com espera crescente em falha de rede, timeout, 429 ou erro 5xx (SEFAZ instável).
-  let resposta, ultimoErro;
+  let resposta = null, ultimoErro = null;
   for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    let espera = comJitter(CONFIG.pausaMs * tentativa * 2);
     try {
-      resposta = await fetch(url, { ...opcoes, headers, signal: AbortSignal.timeout(CONFIG.timeoutMs), redirect: "follow" });
-      if (resposta.ok) break;
-      ultimoErro = new Error(`HTTP ${resposta.status} em ${url}`);
-      if (resposta.status !== 429 && resposta.status < 500) throw ultimoErro;
+      const r = await fetch(url, { ...opcoes, headers, signal: AbortSignal.timeout(CONFIG.timeoutMs), redirect: "follow" });
+      if (r.ok) { resposta = r; break; }
+      await r.arrayBuffer().catch(() => {});   // libera a conexão
+      ultimoErro = new Error(`HTTP ${r.status} em ${url}`);
+      if (r.status !== 429 && r.status < 500) throw ultimoErro;   // 404, 403...: repetir não adianta
+      espera = lerRetryAfter(r.headers.get("retry-after")) ?? espera;
     } catch (erro) {
       ultimoErro = erro;
-      if (/^HTTP 4\d\d/.test(erro.message) && !/HTTP 429/.test(erro.message)) throw erro;
+      if (/^HTTP 4\d\d/.test(erro.message) && !/^HTTP 429/.test(erro.message)) throw erro;
     }
-    resposta = null;
-    if (tentativa < 3) await esperar(CONFIG.pausaMs * tentativa * 2);
+    if (tentativa < 3) {
+      console.warn(`  Tentativa ${tentativa}/3 falhou (${ultimoErro.message}); nova tentativa em ${(espera / 1000).toFixed(1)} s.`);
+      await esperar(espera);
+    }
   }
-  if (!resposta) throw ultimoErro;
+  if (!resposta) throw ultimoErro || new Error(`Sem resposta de ${url}`);
   const buffer = Buffer.from(await resposta.arrayBuffer());
-  // A SEFAZ responde em ISO-8859-1; decodificar como UTF-8 gerava "H�" e acentos quebrados.
-  return { html: buffer.toString("latin1"), cookies: atualizarCookies(cookies, resposta), urlFinal: resposta.url };
+  return { html: decodificarHtml(buffer, resposta.headers.get("content-type") || ""), cookies: atualizarCookies(cookies, resposta), urlFinal: resposta.url };
 }
 
 async function consultarTermo(termo, produto, maxPaginas = CONFIG.maxPaginas) {
@@ -233,7 +233,7 @@ async function consultarTermo(termo, produto, maxPaginas = CONFIG.maxPaginas) {
   let cookies = primeira.cookies;
 
   for (let numero = 2; numero <= limite; numero++) {
-    await esperar(CONFIG.pausaMs);
+    await esperar(comJitter(CONFIG.pausaMs));
     try {
       const pagina = await requisitar(`${BASE_URL}/item/grupo/page/${numero}`, { method: "GET" }, cookies);
       cookies = pagina.cookies;
@@ -247,10 +247,22 @@ async function consultarTermo(termo, produto, maxPaginas = CONFIG.maxPaginas) {
   const resultados = [];
   const rejeitados = {};
   let cardsAnalisados = 0;
+  let diagnostico = null;
   for (const pagina of paginas) {
     const extraido = extrairResultados(pagina.html, produto, pagina.numero);
     resultados.push(...extraido.resultados);
     cardsAnalisados += extraido.totalCards;
+    if (pagina.numero === 1 && extraido.totalCards === 0) {
+      diagnostico = detectarProblemaPagina(pagina.html);
+      // Guarda as primeiras páginas problemáticas para descobrir se o site mudou ou bloqueou.
+      if (diagnostico !== "sem_resultados" && htmlDiagnosticoSalvos < MAX_HTML_DIAGNOSTICO) {
+        htmlDiagnosticoSalvos++;
+        const dir = path.join(__dirname, "dados", "html");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `diagnostico-${produto.id}-${diagnostico}-${htmlDiagnosticoSalvos}.html`), pagina.html);
+      }
+      if (diagnostico !== "sem_resultados") console.warn(`  Atenção: "${termo}" voltou sem cartões (${diagnostico}).`);
+    }
     for (const [motivo, quantidade] of Object.entries(extraido.rejeitados)) {
       rejeitados[motivo] = (rejeitados[motivo] || 0) + quantidade;
     }
@@ -261,7 +273,7 @@ async function consultarTermo(termo, produto, maxPaginas = CONFIG.maxPaginas) {
     }
   }
 
-  return { termo, paginasConsultadas: paginas.length, paginasDisponiveis: maxPaginaEncontrada, cardsAnalisados, resultados, rejeitados };
+  return { termo, paginasConsultadas: paginas.length, paginasDisponiveis: maxPaginaEncontrada, cardsAnalisados, diagnostico, resultados, rejeitados };
 }
 
 function chaveUnica(item) {
@@ -284,8 +296,9 @@ async function coletarProduto(produto) {
   const base = CONFIG.maxTermos > 0 ? termos.slice(0, CONFIG.maxTermos) : termos;
   // Pesquisa por marca: "arroz tio joao". Poucas páginas por marca, para não alongar a coleta.
   const porMarca = CONFIG.comMarcas ? (produto.marcasBusca || []).map((m) => `${normalizar(produto.nomeExibicao)} ${normalizar(m)}`) : [];
-  const listaTermos = [...base, ...porMarca];
-  const ehMarca = (termo) => porMarca.includes(termo);
+  const listaTermos = [...new Set([...base, ...porMarca].map((t) => normalizar(t)).filter(Boolean))];
+  const marcasNorm = new Set(porMarca.map((t) => normalizar(t)));
+  const ehMarca = (termo) => marcasNorm.has(termo) && !base.some((t) => normalizar(t) === termo);
   const todos = [];
   const consultas = [];
   const falhas = [];
@@ -296,14 +309,14 @@ async function coletarProduto(produto) {
     try {
       console.log(`  Pesquisando "${termo}" (${i + 1}/${listaTermos.length})...`);
       const consulta = await consultarTermo(termo, produto, ehMarca(termo) ? CONFIG.maxPaginasMarca : CONFIG.maxPaginas);
-      consultas.push({ termo: consulta.termo, paginasConsultadas: consulta.paginasConsultadas, paginasDisponiveis: consulta.paginasDisponiveis, cardsAnalisados: consulta.cardsAnalisados, resultadosAceitos: consulta.resultados.length, rejeitados: consulta.rejeitados });
+      consultas.push({ termo: consulta.termo, paginasConsultadas: consulta.paginasConsultadas, paginasDisponiveis: consulta.paginasDisponiveis, cardsAnalisados: consulta.cardsAnalisados, diagnostico: consulta.diagnostico, resultadosAceitos: consulta.resultados.length, rejeitados: consulta.rejeitados });
       todos.push(...consulta.resultados);
       console.log(`  ${consulta.resultados.length} resultado(s) aceito(s) em ${consulta.cardsAnalisados} cartão(ões).`);
     } catch (erro) {
       falhas.push({ termo, erro: erro.message });
       console.error(`  Falha em "${termo}": ${erro.message}`);
     }
-    if (i < listaTermos.length - 1) await esperar(CONFIG.pausaMs);
+    if (i < listaTermos.length - 1) await esperar(comJitter(CONFIG.pausaMs));
   }
 
   const unicos = [...new Map(todos.map((item) => [chaveUnica(item), item])).values()]
@@ -340,6 +353,9 @@ async function main() {
   if (args["pausa-ms"]) CONFIG.pausaMs = Number(args["pausa-ms"]);
   if (args["max-termos"]) CONFIG.maxTermos = Number(args["max-termos"]);
   if (args.marcas) CONFIG.comMarcas = true;
+  if (args.retomar) CONFIG.retomar = true;
+  if (args["tempo-maximo-min"]) CONFIG.tempoMaximoMin = Number(args["tempo-maximo-min"]);
+  const prazo = CONFIG.tempoMaximoMin > 0 ? Date.now() + CONFIG.tempoMaximoMin * 60000 : Infinity;
 
   console.log("============================================");
   console.log("PREÇO AÍ — COLETOR GENÉRICO SEFAZ-AM");
@@ -353,19 +369,41 @@ async function main() {
   const resumo = {
     fonte: "Busca Preço SEFAZ-AM",
     iniciadoEm: new Date().toISOString(),
-    configuracao: { maxPaginas: CONFIG.maxPaginas, pausaMs: CONFIG.pausaMs },
+    configuracao: { maxPaginas: CONFIG.maxPaginas, pausaMs: CONFIG.pausaMs, comMarcas: CONFIG.comMarcas, tempoMaximoMin: CONFIG.tempoMaximoMin },
     totalProdutosSolicitados: produtos.length,
     produtosProcessados: []
   };
 
+  const pulados = [];
   for (let i = 0; i < produtos.length; i++) {
+    const arquivoProduto = path.join(pastaSaida, `${produtos[i].id}.json`);
+    // --retomar: reaproveita o que já foi coletado há pouco, sem falhas (útil depois de uma coleta interrompida).
+    if (CONFIG.retomar && fs.existsSync(arquivoProduto)) {
+      try {
+        const anterior = JSON.parse(fs.readFileSync(arquivoProduto, "utf8"));
+        const idadeH = (Date.now() - new Date(anterior.consultadoEm).getTime()) / 3600000;
+        if (idadeH < 12 && !(anterior.falhas || []).length && anterior.quantidade > 0) {
+          console.log(`\n[${produtos[i].id}] já coletado há ${idadeH.toFixed(1)} h — reaproveitado (--retomar).`);
+          resumo.produtosProcessados.push({ produtoId: anterior.produtoId, nomeExibicao: anterior.nomeExibicao, quantidade: anterior.quantidade, falhas: 0, termos: (anterior.consultas || []).length, reaproveitado: true });
+          continue;
+        }
+      } catch { /* arquivo ilegível: coleta de novo */ }
+    }
+    // Prazo: para antes de o job ser cortado pelo GitHub, mantendo o que já foi salvo.
+    if (Date.now() > prazo) {
+      pulados.push(...produtos.slice(i).map((p) => p.id));
+      console.warn(`\nTEMPO MÁXIMO (${CONFIG.tempoMaximoMin} min) atingido. Faltaram: ${pulados.join(", ")}`);
+      break;
+    }
     const resultado = await coletarProduto(produtos[i]);
-    resumo.produtosProcessados.push({ produtoId: resultado.produtoId, nomeExibicao: resultado.nomeExibicao, quantidade: resultado.quantidade, falhas: resultado.falhas.length });
-    const arquivoProduto = path.join(pastaSaida, `${resultado.produtoId}.json`);
+    const semCartao = resultado.consultas.filter((c) => c.diagnostico && c.diagnostico !== "sem_resultados").length;
+    resumo.produtosProcessados.push({ produtoId: resultado.produtoId, nomeExibicao: resultado.nomeExibicao, quantidade: resultado.quantidade, falhas: resultado.falhas.length, termos: resultado.consultas.length + resultado.falhas.length, paginasComProblema: semCartao });
     fs.writeFileSync(arquivoProduto, JSON.stringify(resultado, null, 2), "utf8");
-    console.log(`  Salvo: ${path.relative(ROOT_DIR, arquivoProduto)}`);
-    if (i < produtos.length - 1) await esperar(CONFIG.pausaMs);
+    console.log(`  Salvo: ${path.relative(ROOT_DIR, arquivoProduto)} (${resultado.quantidade} resultado(s))`);
+    if (i < produtos.length - 1) await esperar(comJitter(CONFIG.pausaMs));
   }
+  resumo.incompleta = pulados.length > 0;
+  resumo.produtosNaoColetados = pulados;
 
   resumo.concluidoEm = new Date().toISOString();
   resumo.totalResultados = resumo.produtosProcessados.reduce((total, p) => total + p.quantidade, 0);
@@ -378,7 +416,17 @@ async function main() {
   console.log(`Resultados únicos: ${resumo.totalResultados}`);
   const semResultado = resumo.produtosProcessados.filter((p) => p.quantidade === 0).map((p) => p.produtoId);
   if (semResultado.length) console.warn(`ATENÇÃO — produtos sem nenhum resultado: ${semResultado.join(", ")}`);
-  if (!resumo.totalResultados) throw new Error("A coleta terminou sem nenhum resultado (SEFAZ fora do ar ou página mudou). Nada será sincronizado.");
+  if (!resumo.totalResultados) throw new Error("A coleta terminou sem nenhum resultado (SEFAZ fora do ar ou página mudou). Nada será sincronizado. Veja dados/html/diagnostico-*.html.");
+  // Falhas de rede: se mais de 40% das consultas falharam, a coleta não é confiável — termina com erro para o workflow não publicar.
+  const termosTotal = resumo.produtosProcessados.reduce((t, p) => t + (p.termos || 0), 0);
+  const falhasTotal = resumo.produtosProcessados.reduce((t, p) => t + p.falhas, 0);
+  const problemas = resumo.produtosProcessados.reduce((t, p) => t + (p.paginasComProblema || 0), 0);
+  console.log(`Consultas com falha: ${falhasTotal}/${termosTotal} · páginas bloqueadas/em manutenção: ${problemas}`);
+  if (termosTotal && (falhasTotal + problemas) / termosTotal > 0.4) {
+    process.exitCode = 1;
+    console.error("ERRO: mais de 40% das consultas falharam ou voltaram bloqueadas. Dados NÃO devem ser sincronizados.");
+  }
+  if (resumo.incompleta) console.warn(`Coleta incompleta: ${pulados.length} produto(s) não coletado(s). O sincronizador só publica se a cobertura for suficiente.`);
   console.log(`Resumo: ${path.relative(ROOT_DIR, path.join(pastaSaida, "resumo-ultima-coleta.json"))}`);
   console.log("============================================");
 }

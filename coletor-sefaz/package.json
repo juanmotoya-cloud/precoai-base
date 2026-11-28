@@ -4,7 +4,7 @@
   "description": "Coletor genérico de preços do Busca Preço SEFAZ-AM para o PreçoAí",
   "main": "index.js",
   "scripts": {
-    "test": "npm run validar:catalogo && npm run testar:filtros && npm run testar:coordenadas && npm run testar:busca",
+    "test": "npm run validar:catalogo && npm run testar:filtros && npm run testar:coordenadas && npm run testar:busca && npm run testar:rede",
     "validar:catalogo": "node validar-catalogo.js",
     "coletar": "node index.js",
     "coletar:arroz": "node index.js --produto=arroz --max-paginas=2 --marcas",
@@ -13,6 +13,8 @@
     "testar:filtros": "node testar-filtros.js",
     "testar:coordenadas": "node testar-coordenadas.js",
     "testar:busca": "node testar-busca.js",
+    "testar:rede": "node testar-rede.js",
+    "coletar:retomar": "node index.js --max-paginas=10 --pausa-ms=2000 --marcas --retomar",
     "coletar:teste-real": "node index.js --produto=arroz --max-paginas=1 --max-termos=1 --pausa-ms=2000",
     "sincronizar": "node sincronizar-firestore.js --executar",
     "limpar:antigos": "node limpar-antigos.js --executar",

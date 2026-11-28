@@ -1,6 +1,7 @@
 import { carregarResumo, marcaDaOferta, corrigirCoordenadas, distanciaKm, valorComparavel, formatarPreco, tempoRelativo, converterData, descricaoLegivel, normalizar, UNIDADES } from "./banco.js";
 import { carregarCategorias } from "./json.js";
 import { icone, iconeCategoria } from "./icones.js";
+import { fimEsqueleto } from "./esqueleto.js";
 import { lerPosicaoSalva, lerBairroSalvo } from "./localizacao.js";
 
 const params = new URLSearchParams(location.search);
@@ -99,12 +100,14 @@ async function iniciar() {
     try {
         const [resumo, categorias] = await Promise.all([carregarResumo(), carregarCategorias().catch(() => [])]);
         const produto = resumo.find(p => p.id === id);
-        if (!produto) { lista.replaceChildren(el("p", "estado", "Produto não encontrado.")); return; }
+        if (!produto) { $("#hero").classList.remove("esqueleto"); $("#melhor-esq")?.remove(); fimEsqueleto(lista); $("#chart").replaceChildren(); lista.replaceChildren(el("p", "estado", "Produto não encontrado.")); return; }
         const unidade = produto.unidadeComparacao || "kg";
         const nomeCat = categorias.find(c => c.id === produto.categoriaId)?.nome || "";
         $("#titulo").textContent = $("#nome").textContent = produto.nome;
         document.title = `PreçoAí — ${produto.nome}`;
+        $("#hero").classList.remove("esqueleto");
         $("#hero").append(iconeCategoria(produto.categoriaId));
+        $("#melhor-esq")?.remove();
         $("#subtitulo").textContent = [nomeCat, unidade === "un" ? "Preço por unidade/embalagem" : `Unidade: ${unidade === "l" ? "L" : "kg"}`].filter(Boolean).join(" · ");
         $("#comp-sub").textContent = `Do menor para o maior · Manaus${bairro ? ` · bairro ${nomeBairro}` : ""}${posicao ? " · distâncias a partir de você" : ""}`;
 
@@ -162,6 +165,7 @@ async function iniciar() {
                 filhos.push(el("p", "aviso-tam", "Sem tamanho informado: preço da embalagem, fora do cálculo de menor preço."));
                 filhos.push(...semTamanho.map(o => linha(o, unidade, false, true)));
             }
+            fimEsqueleto(lista);
             lista.replaceChildren(...(filhos.length ? filhos : [el("p", "estado", "Sem ofertas recentes.")]));
         };
         $("#filtro").textContent = "Ordem: " + rotulos[ordem];
@@ -186,6 +190,7 @@ async function iniciar() {
         pintar();
     } catch (erro) {
         console.error(erro);
+        $("#hero").classList.remove("esqueleto"); $("#melhor-esq")?.remove(); $("#chart").replaceChildren(); fimEsqueleto(lista);
         lista.replaceChildren(el("p", "estado", "Não foi possível carregar as ofertas."));
     }
 }

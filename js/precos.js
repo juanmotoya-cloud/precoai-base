@@ -146,7 +146,7 @@ export const marcaDaOferta = o => o.marca || acharMarca(o.nomeEncontrado || "")?
 
 // Todas as ofertas válidas de um produto (já filtradas e da mais barata para a mais cara).
 // Filtros: raio/posição, bairro, idade da nota, marca, mercado e filtroOferta (texto da busca).
-function ofertasValidas(produto, { latitude, longitude, raioKm = null, maxIdadeDias = 7, filtroOferta = null, bairro = null, marca = null, mercado = null } = {}) {
+function ofertasValidas(produto, { latitude, longitude, raioKm = null, maxIdadeDias = 7, filtroOferta = null, bairro = null, marca = null, mercado = null, tamanho = null } = {}) {
     const temPosicao = Number.isFinite(latitude) && Number.isFinite(longitude);
     const limite = Date.now() - maxIdadeDias * 86400000;
     const marcaAlvo = marca ? normalizar(marca) : "", mercadoAlvo = mercado ? normalizar(mercado) : "";
@@ -163,6 +163,7 @@ function ofertasValidas(produto, { latitude, longitude, raioKm = null, maxIdadeD
         const marcaOferta = marcaDaOferta(o);
         if (marcaAlvo && normalizar(marcaOferta) !== marcaAlvo) return null;
         if (mercadoAlvo && normalizar(o.mercado || "") !== mercadoAlvo) return null;
+        if (tamanho && !(Number(o.quantidade) > 0 && Math.abs(Number(o.quantidade) - tamanho) <= Math.max(0.0015, tamanho * 0.03))) return null;
         if (filtroOferta && !filtroOferta(o)) return null;
         const dist = temPosicao && coordOk ? distanciaKm(latitude, longitude, coord.latitude, coord.longitude) : null;
         if (bairro) { if (normalizar(o.bairro || "") !== bairro) return null; }
@@ -189,6 +190,7 @@ function itemDaOferta(produto, melhor, qtdOfertas) {
         ordem: produto.ordem ?? 99,
         valor: melhor.precoReferencia,
         precoEmbalagem: melhor.preco,
+        tamanhoNum: Number(melhor.quantidade) > 0 ? +Number(melhor.quantidade).toFixed(3) : null,
         nomeEncontrado: melhor.nomeEncontrado,
         mercado: melhor.mercado || "Mercado não identificado",
         bairro: melhor.bairro || "",
@@ -215,75 +217,104 @@ export function todasOfertas(resumo, opcoes = {}) {
 // Palavras que significam o mesmo na nota fiscal e na fala do usuário (já sem acento).
 const SINONIMOS = {
     macaxeira: ["aipim", "mandioca"], aipim: ["macaxeira", "mandioca"], mandioca: ["macaxeira", "aipim"],
-    carioca: ["carioquinha"], carioquinha: ["carioca"], mussarela: ["muçarela", "mucarela", "mozarela", "mozzarella"],
+    carioca: ["carioquinha"], carioquinha: ["carioca"], mussarela: ["mucarela", "mozarela", "mozzarella"],
     mucarela: ["mussarela"], mozarela: ["mussarela"], mozzarella: ["mussarela"], frango: ["galinha"], galinha: ["frango"],
     boi: ["bovina", "bovino"], bovino: ["bovina"], carne: ["bovina"], ovo: ["ovos"], ovos: ["ovo"],
-    leite: ["uht"], cafe: ["cafe"], bco: ["branco"], branco: ["bco"], acucar: ["acucar"], tp1: ["tipo 1"]
+    bco: ["branco"], branco: ["bco"], tp1: ["tipo 1"], integral: ["int"], desnatado: ["desn"], semidesnatado: ["semi"],
+    refrigerante: ["refri"], achocolatado: ["chocolate"], manteiga: ["mant"], oleo: ["azeite"], cafe: ["pilao"],
+    acucar: ["cristal"], farinha: ["far"], macarrao: ["massa", "espaguete"], massa: ["macarrao"], pao: ["pao de forma"],
+    tomate: ["tomates"], batata: ["batatinha"], cebola: ["cebolas"], alho: ["alhos"], detergente: ["det"]
 };
+// Palavras sem valor para achar produto ("peito DE frango" = "peito frango").
+const STOPWORDS = new Set(["de", "da", "do", "das", "dos", "e", "em", "com", "para", "pra", "a", "o", "as", "os", "no", "na", "um", "uma", "por"]);
 
 const semPlural = w => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w);
+const colapsar = w => w.replace(/(.)\1+/g, "$1");   // "cafee" → "cafe", "mussarela" → "musarela" (só na busca tolerante)
 
+// Distância de edição com troca de letras vizinhas ("feijoa" → "feijao" vale 1).
 function distanciaEdicao(a, b) {
     if (Math.abs(a.length - b.length) > 2) return 3;
-    let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i++) {
-        const atual = [i];
-        for (let j = 1; j <= b.length; j++)
-            atual[j] = Math.min(anterior[j] + 1, atual[j - 1] + 1, anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-        anterior = atual;
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
     }
-    return anterior[b.length];
+    return d[a.length][b.length];
 }
 
 // Uma palavra digitada casa quando é início de alguma palavra do alvo ("arr" → "arroz"), nunca no meio
-// ("sal" não casa com "salsicha" nem "casal"). Com `tolerante`, aceita 1 letra errada em palavras de 5+ letras.
-function palavraCasa(palavra, palavrasAlvo, tolerante) {
+// ("sal" não casa com "salsicha" nem "casal"). Com `tolerante`, aceita erro de digitação em palavras de 4+ letras.
+export function palavraCasa(palavra, palavrasAlvo, tolerante) {
     const opcoes = [palavra, semPlural(palavra), ...(SINONIMOS[palavra] || []).map(normalizar)];
     for (const o of opcoes) if (palavrasAlvo.some(p => p.startsWith(o))) return true;
     if (tolerante && palavra.length >= 4) {
         const max = palavra.length >= 7 ? 2 : 1;
-        return palavrasAlvo.some(p => distanciaEdicao(palavra, p.slice(0, palavra.length + 1)) <= max || distanciaEdicao(palavra, p) <= max);
+        const q = colapsar(palavra);
+        return palavrasAlvo.some(p => {
+            const c = colapsar(p);
+            return distanciaEdicao(q, c.slice(0, q.length + 1)) <= max || distanciaEdicao(q, c) <= max;
+        });
     }
     return false;
 }
 
 export const MIN_CARACTERES_BUSCA = 2;
 
-// Todas as ofertas que casam com a busca, uma por mercado/marca, ordenadas por relevância e preço.
-export function pesquisarOfertas(resumo, texto, opcoes = {}, nomesCategorias = {}) {
-    return pesquisar(resumo, texto, opcoes, nomesCategorias, true);
+// Entende o que foi digitado: palavras, medidas ("500g", "1,5 l", "30 ovos") e ignora "de/da/com".
+export function interpretarBusca(texto) {
+    let bruto = String(texto).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/(\d),(\d)/g, "$1.$2");
+    const medidas = [];
+    bruto = bruto.replace(/(\d+(?:\.\d+)?)\s*(kgs?|k|grs?|g|mls?|lts?|l)(?![a-z])/g, (_, n, u) => {
+        const v = Number(n);
+        medidas.push(/^k/.test(u) ? { valor: v, familia: "peso" } : /^g/.test(u) ? { valor: v / 1000, familia: "peso" } : /^m/.test(u) ? { valor: v / 1000, familia: "volume" } : { valor: v, familia: "volume" });
+        return " ";
+    });
+    bruto = bruto.replace(/(\d{1,3})\s*(ovos?|unidades?|und?)(?![a-z])/g, (_, n) => { medidas.push({ valor: Number(n), familia: "un" }); return " "; });
+    const palavras = normalizar(bruto).split(" ").filter(w => w && !STOPWORDS.has(w));
+    return { palavras, medidas };
 }
 
-// Contagem de marcas e mercados de uma lista de ofertas (para os filtros da busca).
-export function facetas(ofertas) {
-    const conta = (lista, chave) => {
-        const m = new Map();
-        for (const o of lista) { const v = chave(o); if (v) m.set(v, (m.get(v) || 0) + 1); }
-        return [...m.entries()].map(([nome, total]) => ({ nome, total })).sort((a, b) => b.total - a.total || a.nome.localeCompare(b.nome, "pt-BR"));
-    };
-    return { marcas: conta(ofertas, o => o.marca), mercados: conta(ofertas, o => o.mercado) };
+const iguais = (a, b) => Math.abs(a - b) <= Math.max(0.0015, b * 0.03);
+// A oferta tem o tamanho pedido? (500g bate com 0,5 kg; 1 L com 1 L; 30 ovos com cartela de 30)
+function medidaConfere(produto, oferta, medidas) {
+    const q = Number(oferta.quantidade);
+    const unidade = produto.unidadeComparacao || "kg";
+    return medidas.every(m => {
+        if (m.familia === "un") return unidade === "un" && Math.round(q) === m.valor;
+        if (unidade === "un" || !Number.isFinite(q) || !iguais(q, m.valor)) return false;
+        // peso só em produtos por kg, volume só em produtos por litro (iogurte/chá aceitam os dois: 1 ml ≈ 1 g).
+        return produto.volumeComoMassa === true || (m.familia === "peso") === (unidade === "kg");
+    });
 }
 
 // Pesquisa por nome do alimento, categoria, marca/descrição da nota, bairro ou mercado.
-// Todas as palavras digitadas precisam casar (ex.: "arroz compensa", "tio joao", "carrefour").
-// Resultado: produtos mais parecidos primeiro (nome > categoria > marca/mercado), depois menor preço.
-// Se nada casa exatamente, tenta de novo tolerando erros de digitação ("fejao", "arros").
+// Todas as palavras digitadas precisam casar (ex.: "arroz compensa", "tio joao", "leite 1l", "feijao preto camil").
+// Resultado: mais parecidos primeiro (nome > categoria > marca/mercado), depois menor preço.
+// Se nada casa, tenta tolerando erros de digitação ("fejao", "feijoa") e marca o resultado como `aproximado`.
 export function pesquisar(resumo, texto, opcoes = {}, nomesCategorias = {}, achatar = false) {
-    const palavras = normalizar(texto).split(" ").filter(Boolean);
-    if (!palavras.length || normalizar(texto).length < MIN_CARACTERES_BUSCA) return [];
+    const { palavras, medidas } = interpretarBusca(texto);
+    if (normalizar(texto).length < MIN_CARACTERES_BUSCA || (!palavras.length && !medidas.length)) return [];
     const rodar = tolerante => {
         const saida = [];
+        // Categoria só vale quando nenhum produto tem a palavra no nome ("frutas" → categoria; "cafe" → só Café, não o cominho).
+        const existeNome = resumo.some(p => palavras.some(w => palavraCasa(w, normalizar(p.nome).split(" "), tolerante)));
+        const usarCategoria = !existeNome;
         for (const produto of resumo) {
             const nomeP = normalizar(produto.nome).split(" ");
-            const catP = normalizar(nomesCategorias[produto.categoriaId] || "").split(" ").filter(Boolean);
+            const catP = usarCategoria ? normalizar(nomesCategorias[produto.categoriaId] || "").split(" ").filter(Boolean) : [];
             const noNome = palavras.filter(w => palavraCasa(w, nomeP, tolerante)).length;
+            // Se a busca cita um alimento, só entram produtos desse alimento (mercado "Cheiro de Café" não vira café).
+            if (existeNome && noNome === 0) continue;
+            const exatas = palavras.filter(w => nomeP.includes(w) || nomeP.includes(semPlural(w))).length;
             const naCat = palavras.filter(w => !palavraCasa(w, nomeP, tolerante) && palavraCasa(w, catP, tolerante)).length;
-            const relevancia = noNome * 10 + naCat * 3;
+            const relevancia = noNome * 10 + exatas * 4 + naCat * 3;
             const buscar = achatar ? todasOfertas : menoresPrecos;
             for (const item of buscar([produto], {
                 ...opcoes,
                 filtroOferta: o => {
-                    const alvo = [...nomeP, ...catP, ...normalizar(`${o.nomeEncontrado || ""} ${o.bairro || ""} ${o.mercado || ""}`).split(" ").filter(Boolean)];
+                    if (medidas.length && !medidaConfere(produto, o, medidas)) return false;
+                    const alvo = [...nomeP, ...catP, ...normalizar(`${o.nomeEncontrado || ""} ${o.bairro || ""} ${o.mercado || ""} ${marcaDaOferta(o)}`).split(" ").filter(Boolean)];
                     return palavras.every(w => palavraCasa(w, alvo, tolerante));
                 }
             })) saida.push({ ...item, relevancia });
@@ -291,8 +322,28 @@ export function pesquisar(resumo, texto, opcoes = {}, nomesCategorias = {}, acha
         return saida.sort((a, b) => b.relevancia - a.relevancia || a.ordem - b.ordem || a.valor - b.valor);
     };
     const exato = rodar(false);
-    return exato.length ? exato : rodar(true);
+    if (exato.length || !palavras.length) return exato;
+    const aproximado = rodar(true);
+    aproximado.aproximado = aproximado.length > 0;
+    return aproximado;
 }
+
+// Todas as ofertas que casam com a busca, uma por mercado/marca, ordenadas por relevância e preço.
+export function pesquisarOfertas(resumo, texto, opcoes = {}, nomesCategorias = {}) {
+    return pesquisar(resumo, texto, opcoes, nomesCategorias, true);
+}
+
+// Contagem de marcas, mercados e tamanhos de uma lista de ofertas (para os filtros da busca).
+export function facetas(ofertas) {
+    const conta = (lista, chave, rotulo = v => v) => {
+        const m = new Map();
+        for (const o of lista) { const v = chave(o); if (v !== null && v !== "" && v !== undefined) m.set(v, (m.get(v) || 0) + 1); }
+        return [...m.entries()].map(([valor, total]) => ({ valor, nome: rotulo(valor), total })).sort((a, b) => b.total - a.total || String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+    };
+    const tamanhos = conta(ofertas.filter(o => o.unidade !== "un"), o => o.tamanhoNum, v => v).map(t => ({ ...t, nome: formatarTamanhoNum(t.valor) }));
+    return { marcas: conta(ofertas, o => o.marca), mercados: conta(ofertas, o => o.mercado), tamanhos };
+}
+function formatarTamanhoNum(q) { return q < 1 ? `${Math.round(q * 1000)} g/ml` : `${String(+q.toFixed(2)).replace(".", ",")} kg/L`; }
 
 // Lista de bairros que têm ofertas, com a quantidade de ofertas de cada um.
 export function listarBairros(resumo) {

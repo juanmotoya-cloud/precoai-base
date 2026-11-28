@@ -1,5 +1,6 @@
 import { el, card as cardBase, linha as linhaBase } from "./cards.js";
 import { RAIOS_KM, lerPosicaoSalva, salvarPosicao, limparPosicao, dentroDeManaus, posicaoAproximada, estadoPermissao, obterPosicao, mensagemErro, lerBairroSalvo, salvarBairro, nomesDoBairroNoMapa } from "./localizacao.js";
+import { cardsEsqueleto, linhasEsqueleto, mostrarEsqueleto, fimEsqueleto } from "./esqueleto.js";
 import { criarAnuncio, formatoAtual } from "./anuncios.js";
 import { buscarMenoresPrecos, pesquisarProdutos, bairrosDisponiveis, carregarResumo, combinarBairro, bairroMaisProximo } from "./banco.js";
 
@@ -73,6 +74,7 @@ async function escolherRaio() {
 }
 
 function desenharResultados(titulo, itens) {
+    fimEsqueleto(gridResultados);
     secaoResultados.hidden = false;
     tituloResultados.textContent = titulo;
     gridResultados.replaceChildren(...(itens.length ? itens.map(card) : [vazio()]));
@@ -118,7 +120,8 @@ seletorBairro?.addEventListener("change", () => {
 });
 
 async function atualizar() {
-    cesta.replaceChildren(mensagem("Carregando menores preços..."));
+    mostrarEsqueleto(cesta, cardsEsqueleto(4));
+    mostrarEsqueleto(maisBuscados, linhasEsqueleto(3));
     try {
         estado.raioKm = estado.posicao && !estado.bairro ? await escolherRaio() : null;
         if (estado.posicao) salvarPosicao(estado.posicao, estado.bairro ? null : estado.raioKm);
@@ -132,8 +135,11 @@ async function atualizar() {
         const populares = todos.filter(i => i.popular).sort((a, b) => a.ordem - b.ordem);
         maisBuscados.replaceChildren(...(populares.length ? populares.map(linha) : [vazio()]));
 
+        fimEsqueleto(cesta); fimEsqueleto(maisBuscados);
         await atualizarResultados();
     } catch (erro) {
+        fimEsqueleto(cesta); fimEsqueleto(maisBuscados);
+        maisBuscados.replaceChildren();
         console.error("Erro ao buscar preços:", erro);
         const msg = erro.code === "permission-denied"
             ? "Sem permissão para ler os preços. Confira as regras do Firestore."
@@ -145,6 +151,8 @@ async function atualizar() {
 async function atualizarResultados() {
     const texto = estado.texto.trim();
     if (texto) {
+        secaoResultados.hidden = false;
+        mostrarEsqueleto(gridResultados, cardsEsqueleto(4));
         const itens = await pesquisarProdutos(texto, opcoes(), nomesCategorias);
         desenharResultados(`Resultados para “${texto}”`, itens);
     } else {

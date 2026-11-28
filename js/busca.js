@@ -1,6 +1,7 @@
-import { carregarResumo, pesquisarProdutos, pesquisarTodasOfertas, normalizar, analisarDescricao, MIN_CARACTERES_BUSCA, tempoRelativo, converterData, facetas, marcaDaOferta } from "./banco.js";
+import { carregarResumo, pesquisarProdutos, pesquisarTodasOfertas, normalizar, analisarDescricao, MIN_CARACTERES_BUSCA, tempoRelativo, converterData, facetas, marcaDaOferta, palavraCasa, interpretarBusca } from "./banco.js";
 import { carregarCategorias } from "./json.js";
 import { card, el, inicializarLista } from "./cards.js";
+import { cardsEsqueleto, mostrarEsqueleto, fimEsqueleto } from "./esqueleto.js";
 import { criarAnuncio, formatoAtual, intercalarAnuncios } from "./anuncios.js";
 import { lerPosicaoSalva, lerBairroSalvo, guardar, recuperar } from "./localizacao.js";
 
@@ -69,10 +70,12 @@ function montarIndice(resumo, categorias) {
     const itens = [];
     const adicionar = (tipo, texto, extra = 0) => {
         const chave = tipo + "|" + normalizar(texto);
-        if (!texto || vistos.has(chave)) return;
+        if (!texto) return;
+        if (vistos.has(chave)) { peso.set(chave, (peso.get(chave) || 1) + 1); return; }
         vistos.add(chave);
         itens.push({ tipo, texto, norm: normalizar(texto), extra });
     };
+    const peso = new Map();   // quantas ofertas citam cada marca/mercado: os mais comuns sugerem primeiro
     categorias.forEach(c => { nomesCategorias[c.id] = c.nome; adicionar("Categoria", c.nome); });
     for (const p of resumo) {
         adicionar("Produto", p.nome, p.popular ? -1 : 0);
@@ -85,20 +88,35 @@ function montarIndice(resumo, categorias) {
             if (o.bairro) adicionar("Bairro", o.bairro);
         }
     }
+    for (const i of itens) i.extra -= Math.min(3, Math.floor(Math.log2(peso.get(i.tipo + "|" + i.norm) || 1) / 2));
     indice = itens;
 }
 
 const PRIORIDADE = { Produto: 0, Marca: 1, Categoria: 2, Mercado: 3, Bairro: 4 };
 function sugerir(texto) {
-    const palavras = normalizar(texto).split(" ").filter(Boolean);
+    const { palavras } = interpretarBusca(texto);
     if (!palavras.length) return [];
-    const pontuar = i => {
-        if (!palavras.every(w => i.norm.includes(w))) return null;
-        const ini = i.norm.startsWith(palavras[0]) ? 0 : i.norm.split(" ").some(p => p.startsWith(palavras[0])) ? 1 : 2;
-        return ini * 10 + PRIORIDADE[i.tipo] + i.extra;
-    };
-    return indice.map(i => [pontuar(i), i]).filter(([p]) => p !== null)
-        .sort((a, b) => a[0] - b[0] || a[1].texto.localeCompare(b[1].texto, "pt-BR")).slice(0, MAX_SUGESTOES).map(([, i]) => i);
+    const rodar = tolerante => indice.map(i => {
+        const alvo = i.norm.split(" ");
+        if (!palavras.every(w => palavraCasa(w, alvo, tolerante))) return null;
+        const ini = i.norm.startsWith(palavras[0]) ? 0 : alvo.some(p => p.startsWith(palavras[0])) ? 1 : 2;
+        return [ini * 10 + PRIORIDADE[i.tipo] + i.extra, i];
+    }).filter(Boolean);
+    let achados = rodar(false);
+    if (!achados.length && palavras.some(w => w.length >= 4)) achados = rodar(true);   // "fejao" ainda sugere "Feijão"
+    return achados.sort((a, b) => a[0] - b[0] || a[1].texto.localeCompare(b[1].texto, "pt-BR")).slice(0, MAX_SUGESTOES).map(([, i]) => i);
+}
+
+// Negrito na parte digitada ("Arr" em "Arroz"), sem mexer em acentos.
+function comDestaque(texto, palavras) {
+    const frag = document.createDocumentFragment();
+    texto.split(" ").forEach((w, k) => {
+        if (k) frag.append(" ");
+        const n = normalizar(w), q = palavras.find(p => p.length && n.startsWith(p));
+        if (q && n.length === w.length) { const b = document.createElement("b"); b.textContent = w.slice(0, q.length); frag.append(b, w.slice(q.length)); }
+        else frag.append(w);
+    });
+    return frag;
 }
 
 let ativa = -1;
@@ -124,7 +142,8 @@ function mostrarSugestoes(texto) {
         li.id = `sug-${i}`;
         li.setAttribute("role", "option");
         li.setAttribute("aria-selected", "false");
-        li.append(el("span", "sug-texto", s.texto), el("span", "sug-tipo", s.tipo));
+        const t = el("span", "sug-texto"); t.append(comDestaque(s.texto, interpretarBusca(texto).palavras));
+        li.append(t, el("span", "sug-tipo", s.tipo));
         // pointerdown (e não click) para o campo não perder o foco antes da escolha
         li.addEventListener("pointerdown", e => { e.preventDefault(); pesquisar(s.texto); });
         return li;
@@ -136,7 +155,9 @@ function mostrarSugestoes(texto) {
 
 // ---- Pesquisa
 // Filtros e ordem valem para a busca atual; mudar um deles refaz a lista sem digitar de novo.
-const filtro = { marca: "", mercado: "", ordem: "relevancia", modo: "produtos" };
+const filtro = { marca: "", mercado: "", tamanho: null, ordem: "relevancia", modo: "produtos" };
+const PAGINA = 24;
+let itensAtuais = [], mostrados = 0, aproximadoAtual = false;
 let buscaAtual = "";
 
 const comparar = {
@@ -159,6 +180,15 @@ function desenharFiltros(todas) {
         return b;
     });
     $("#marcas-chips").replaceChildren(...(f.marcas.length || filtro.marca ? chipsMarca : []));
+    // Tamanhos (500 g, 1 kg, 5 kg...) só quando há mais de um para escolher.
+    const tams = f.tamanhos.slice(0, 7);
+    const chipsTam = tams.length > 1 || filtro.tamanho ? [{ valor: null, nome: "Todos os tamanhos" }, ...tams].map(t => {
+        const b = el("button", "chip" + (t.valor === filtro.tamanho ? " on" : ""), t.valor === null ? t.nome : `${t.nome} · ${t.total}`);
+        b.type = "button"; b.setAttribute("aria-pressed", t.valor === filtro.tamanho);
+        b.addEventListener("click", () => { filtro.tamanho = t.valor; pesquisar(buscaAtual, true); });
+        return b;
+    }) : [];
+    $("#tamanhos-chips").replaceChildren(...chipsTam);
     const sel = $("#mercado");
     sel.replaceChildren(new Option("Todos os mercados", ""), ...f.mercados.slice(0, 40).map(m => new Option(`${m.nome} (${m.total})`, m.nome)));
     sel.value = filtro.mercado;
@@ -166,8 +196,23 @@ function desenharFiltros(todas) {
     document.querySelectorAll(".seg-b").forEach(b => { const on = b.dataset.modo === filtro.modo; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
 }
 
+// Mostra os resultados de PAGINA em PAGINA, com botão "Ver mais".
+function mostrarMais() {
+    const lista = $("#resultados-lista");
+    lista.querySelector(".ver-mais")?.remove();
+    const novos = itensAtuais.slice(mostrados, mostrados + PAGINA);
+    mostrados += novos.length;
+    const cards = novos.map(i => card(i, { bairro, tag: filtro.modo === "ofertas" || i.qtdOfertas < 2 ? "" : "Menor preço" }));
+    lista.append(...(mostrados <= PAGINA ? intercalarAnuncios(cards) : cards));
+    if (mostrados < itensAtuais.length) {
+        const b = el("button", "btn-amarelo ver-mais", `Ver mais (${itensAtuais.length - mostrados})`);
+        b.type = "button"; b.addEventListener("click", mostrarMais);
+        lista.append(b);
+    }
+}
+
 function textoVazio() {
-    if (filtro.marca || filtro.mercado) return "Nenhum resultado com esses filtros. Remova a marca ou o mercado para ver mais.";
+    if (filtro.marca || filtro.mercado || filtro.tamanho) return "Nenhum resultado com esses filtros. Remova um deles para ver mais.";
     return bairro ? "Não encontramos preços recentes neste bairro. Tente outro termo ou escolha “Todos os bairros” na Início." : "Não encontramos preços recentes para essa busca. Tente outro termo, só o nome do alimento ou a marca.";
 }
 
@@ -177,26 +222,33 @@ async function pesquisar(texto, mantemFiltros = false) {
     fecharSugestoes();
     if (!texto) { limparResultados(); return; }
     if (normalizar(texto).length < MIN_CARACTERES_BUSCA) { toast("Digite pelo menos 2 letras"); return; }
-    if (!mantemFiltros) { filtro.marca = ""; filtro.mercado = ""; }
+    if (!mantemFiltros) { filtro.marca = ""; filtro.mercado = ""; filtro.tamanho = null; }
     buscaAtual = texto;
     lembrar(texto);
     history.replaceState(null, "", `?${new URLSearchParams({ q: texto })}`);
     $("#inicio-busca").hidden = true;
     $("#resultados").hidden = false;
     $("#resultados-titulo").textContent = `Resultados para “${texto}”`;
-    $("#resultados-lista").replaceChildren(...Array.from({ length: 4 }, () => el("div", "card esqueleto")));
+    mostrarEsqueleto($("#resultados-lista"), cardsEsqueleto(4));
     try {
         const base = opcoes();
         // Sem marca/mercado: serve para montar os filtros. Com eles: é o que aparece na tela.
         const todas = await pesquisarTodasOfertas(texto, base, nomesCategorias);
-        const filtradas = { ...base, marca: filtro.marca || null, mercado: filtro.mercado || null };
+        const filtradas = { ...base, marca: filtro.marca || null, mercado: filtro.mercado || null, tamanho: filtro.tamanho };
         let itens = filtro.modo === "ofertas" ? await pesquisarTodasOfertas(texto, filtradas, nomesCategorias) : await pesquisarProdutos(texto, filtradas, nomesCategorias);
         if (campo.value.trim() !== texto) return;   // o usuário já digitou outra coisa
+        aproximadoAtual = itens.aproximado === true || todas.aproximado === true;
         if (filtro.ordem !== "relevancia") itens = [...itens].sort(comparar[filtro.ordem]);
+        fimEsqueleto($("#resultados-lista"));
         desenharFiltros(todas);
         const rotulo = filtro.modo === "ofertas" ? "oferta" : "produto";
         $("#resultados-titulo").textContent = `${itens.length} ${rotulo}${itens.length === 1 ? "" : "s"} para “${texto}”`;
-        $("#resultados-lista").replaceChildren(...(itens.length ? intercalarAnuncios(itens.map(i => card(i, { bairro, tag: filtro.modo === "ofertas" ? "" : "Menor preço" }))) : [el("p", "estado", textoVazio())]));
+        itensAtuais = itens; mostrados = 0;
+        $("#resultados-lista").replaceChildren();
+        if (!itens.length) $("#resultados-lista").append(el("p", "estado", textoVazio()));
+        else mostrarMais();
+        $("#aviso-aproximado").hidden = !(aproximadoAtual && itens.length);
+        if (aproximadoAtual && itens.length) $("#aviso-aproximado").textContent = `Não achamos “${texto}” exatamente. Mostrando resultados parecidos.`;
     } catch (erro) {
         console.error(erro);
         const b = el("button", "btn-amarelo", "Tentar de novo");
@@ -248,9 +300,11 @@ async function iniciar() {
         const recente = Math.max(0, ...datas);
         if (recente) $("#local").append(el("span", "chip-local", `Preços da SEFAZ/AM · nota mais recente ${tempoRelativo(new Date(recente))}`));
         const populares = resumo.filter(p => p.popular || p.cesta).sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99)).slice(0, 8);
+        fimEsqueleto($("#populares"));
         $("#populares").replaceChildren(...(populares.length ? populares : resumo.slice(0, 8)).map(p => chip(p.nome, pesquisar)));
     } catch (erro) {
         console.error(erro);
+        fimEsqueleto($("#populares"));
         $("#populares").replaceChildren(el("p", "estado", "Não foi possível carregar as sugestões."));
     }
     const q = new URLSearchParams(location.search).get("q");

@@ -1,6 +1,7 @@
 // Cesta e Favoritos: lista salva no aparelho + onde sai mais barato levar tudo.
 import { carregarResumo, menoresPrecos, todasOfertas, formatarPreco } from "./banco.js";
 import { el, linha, inicializarLista } from "./cards.js";
+import { comparacaoEsqueleto, mostrarEsqueleto, fimEsqueleto } from "./esqueleto.js";
 import { lerPosicaoSalva, lerBairroSalvo } from "./localizacao.js";
 
 const $ = s => document.querySelector(s);
@@ -63,12 +64,15 @@ async function iniciar() {
     document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.nav === (favoritos ? "favoritos" : "cesta")));
     const ids = lerIds();
     const lista = $("#lista");
-    if (!ids.size) { lista.replaceChildren(vazio()); return; }
+    if (!ids.size) { fimEsqueleto(lista); lista.replaceChildren(vazio()); return; }
+    $("#resumo").hidden = favoritos;
+    if (!favoritos) mostrarEsqueleto($("#resumo"), comparacaoEsqueleto(2));
     try {
         const resumo = await carregarResumo();
         const produtos = resumo.filter(p => ids.has(p.id));
         const itens = menoresPrecos(produtos, opcoes).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
         const semPreco = produtos.length - itens.length;
+        fimEsqueleto(lista); fimEsqueleto($("#resumo"));
         const redesenhar = () => {
             const atuais = lerIds();
             const visiveis = itens.filter(i => atuais.has(i.id));
@@ -82,6 +86,7 @@ async function iniciar() {
         redesenhar();
     } catch (erro) {
         console.error(erro);
+        fimEsqueleto(lista); $("#resumo").hidden = true;
         lista.replaceChildren(el("p", "estado", "Não foi possível carregar os preços agora. Tente de novo."));
     }
 }

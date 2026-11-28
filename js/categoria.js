@@ -3,6 +3,7 @@ import { carregarCategorias } from "./json.js";
 import { card, el, inicializarLista } from "./cards.js";
 import { lerPosicaoSalva, lerBairroSalvo } from "./localizacao.js";
 import { intercalarAnuncios } from "./anuncios.js";
+import { cardsEsqueleto, mostrarEsqueleto, fimEsqueleto } from "./esqueleto.js";
 
 const params = new URLSearchParams(location.search);
 const id = params.get("id");
@@ -25,12 +26,13 @@ inicializarLista(toast);
 let cards = [];
 const grade = $("#lista");
 function desenhar() {
+    fimEsqueleto(grade);
     grade.replaceChildren(...(cards.length ? intercalarAnuncios(cards) : [el("p", "estado", "Ainda não há preços recentes nesta categoria.")]));
 }
 
 async function iniciar() {
     // A tela aparece na hora: título pelo JSON local (pequeno) e cartões de espera enquanto os preços chegam.
-    grade.replaceChildren(...Array.from({ length: 4 }, () => el("div", "card esqueleto")));
+    mostrarEsqueleto(grade, cardsEsqueleto(4));
     carregarCategorias().then(cs => {
         const nome = cs.find(c => c.id === id)?.nome;
         if (nome) { $("#titulo").textContent = nome; document.title = `PreçoAí — ${nome}`; }
@@ -48,6 +50,7 @@ async function iniciar() {
         desenhar();
     } catch (erro) {
         console.error(erro);
+        fimEsqueleto(grade);
         grade.replaceChildren(el("p", "estado", "Não foi possível carregar os preços. Tente novamente."));
     }
 }
